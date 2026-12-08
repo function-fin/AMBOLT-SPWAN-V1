@@ -1,0 +1,724 @@
+-- FRIZER vision (Preto e Branco / Arcade)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+local CONFIG = {
+	ScriptName = "FRIZER vision",
+	ExternalButtonId = "rbxassetid://121455215488787",
+	ExternalButtonSize = 72,
+	LeadTime = 0.05,
+	VelocityFactor = 0.65,
+	CameraLerpSpeed = 0.16,
+	FollowCamera = true,
+	TrackCursor = false,
+	FixedScreenScale = UDim2.fromScale(0.5, 0.5),
+	TargetPartName = "HumanoidRootPart",
+	InitialCircleSize = 90,
+	MinCircleSize = 40,
+	MaxCircleSize = 240,
+	CircleStroke = 2,
+	KeepLockMargin = 28,
+	EspFillTransparency = 0.78,
+	EspOutlineTransparency = 0.35,
+}
+
+local function getUiParent()
+	local ok, result = pcall(function()
+		return CoreGui
+	end)
+	if ok and result then
+		local testFolder = Instance.new("Folder")
+		local canParent = pcall(function()
+			testFolder.Parent = result
+			testFolder:Destroy()
+		end)
+		if canParent then
+			return result
+		end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local uiParent = getUiParent()
+
+for _, name in ipairs({ "FrizerVision_GUI", "FrizerVision_ExtBtnGUI", "FrizerVision_LockHud" }) do
+	local old = uiParent:FindFirstChild(name)
+	if old then
+		old:Destroy()
+	end
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "FrizerVision_GUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 999
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = uiParent
+
+local ExtBtnGui = Instance.new("ScreenGui")
+ExtBtnGui.Name = "FrizerVision_ExtBtnGUI"
+ExtBtnGui.ResetOnSpawn = false
+ExtBtnGui.IgnoreGuiInset = true
+ExtBtnGui.DisplayOrder = 1000
+ExtBtnGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ExtBtnGui.Parent = uiParent
+
+local WHITE = Color3.fromRGB(255, 255, 255)
+local BLACK = Color3.fromRGB(0, 0, 0)
+local GRAY_TRACK = Color3.fromRGB(45, 45, 45)
+
+local function addCorner(inst, radius)
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, radius or 6)
+	corner.Parent = inst
+	return corner
+end
+
+local function addStroke(inst, thickness, transparency)
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = thickness or 1.5
+	stroke.Color = WHITE
+	stroke.Transparency = transparency or 0
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = inst
+	return stroke
+end
+
+-- Estado
+local visionEnabled = false
+local teamCheckEnabled = true
+local espEnabled = false
+local panelOpen = true
+local extButtonFrozen = false
+local circleSize = CONFIG.InitialCircleSize
+local lockedPlayer = nil
+local isDestroyed = false
+local connections = {}
+local espHighlights = {}
+
+local function trackConnection(conn)
+	table.insert(connections, conn)
+	return conn
+end
+
+-- ==========================================
+-- 1. CÍRCULO DE DETECÇÃO E FOCO
+-- ==========================================
+local FocusCircle = Instance.new("Frame")
+FocusCircle.Name = "FrizerFocusCircle"
+FocusCircle.Size = UDim2.fromOffset(circleSize, circleSize)
+FocusCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+FocusCircle.Position = CONFIG.FixedScreenScale
+FocusCircle.BackgroundTransparency = 1
+FocusCircle.Visible = false
+FocusCircle.ZIndex = 10
+FocusCircle.Parent = ScreenGui
+
+local FocusCircleCorner = addCorner(FocusCircle, math.floor(circleSize / 2))
+local FocusCircleStroke = addStroke(FocusCircle, CONFIG.CircleStroke, 0)
+
+local CenterDot = Instance.new("Frame")
+CenterDot.Name = "CenterDot"
+CenterDot.Size = UDim2.fromOffset(6, 6)
+CenterDot.AnchorPoint = Vector2.new(0.5, 0.5)
+CenterDot.Position = UDim2.fromScale(0.5, 0.5)
+CenterDot.BackgroundColor3 = WHITE
+CenterDot.BorderSizePixel = 0
+CenterDot.ZIndex = 11
+CenterDot.Parent = FocusCircle
+addCorner(CenterDot, 3)
+
+local function setCircleDiameter(newSize)
+	circleSize = math.clamp(math.floor(newSize), CONFIG.MinCircleSize, CONFIG.MaxCircleSize)
+	FocusCircle.Size = UDim2.fromOffset(circleSize, circleSize)
+	FocusCircleCorner.CornerRadius = UDim.new(0, math.floor(circleSize / 2))
+end
+
+-- ==========================================
+-- 2. BOTÃO EXTERNO (121455215488787)
+-- ==========================================
+local ExternalToggle = Instance.new("ImageButton")
+ExternalToggle.Name = "ExternalToggle"
+ExternalToggle.Size = UDim2.fromOffset(CONFIG.ExternalButtonSize, CONFIG.ExternalButtonSize)
+ExternalToggle.Position = UDim2.new(0, 18, 0, 106)
+ExternalToggle.BackgroundTransparency = 1
+ExternalToggle.BorderSizePixel = 0
+ExternalToggle.Image = CONFIG.ExternalButtonId
+ExternalToggle.ImageColor3 = WHITE
+ExternalToggle.ImageTransparency = 0
+ExternalToggle.ScaleType = Enum.ScaleType.Fit
+ExternalToggle.Active = true
+ExternalToggle.ZIndex = 50
+ExternalToggle.Parent = ExtBtnGui
+
+-- ==========================================
+-- 3. PAINEL PRINCIPAL ARRASTÁVEL
+-- ==========================================
+local MainPanel = Instance.new("Frame")
+MainPanel.Name = "MainPanel"
+MainPanel.Size = UDim2.fromOffset(244, 290)
+MainPanel.Position = UDim2.new(1, -264, 0.5, -145)
+MainPanel.BackgroundColor3 = BLACK
+MainPanel.BorderSizePixel = 0
+MainPanel.Active = true
+MainPanel.Visible = panelOpen
+MainPanel.ZIndex = 15
+MainPanel.Parent = ScreenGui
+addCorner(MainPanel, 10)
+addStroke(MainPanel, 1.5, 0)
+
+local DragHeader = Instance.new("Frame")
+DragHeader.Name = "DragHeader"
+DragHeader.Size = UDim2.new(1, 0, 0, 38)
+DragHeader.BackgroundTransparency = 1
+DragHeader.ZIndex = 16
+DragHeader.Parent = MainPanel
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(1, -24, 1, 0)
+TitleLabel.Position = UDim2.new(0, 12, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Font = Enum.Font.Arcade
+TitleLabel.TextSize = 14
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.TextColor3 = WHITE
+TitleLabel.Text = CONFIG.ScriptName
+TitleLabel.ZIndex = 16
+TitleLabel.Parent = DragHeader
+
+local Divider = Instance.new("Frame")
+Divider.Size = UDim2.new(1, -20, 0, 1)
+Divider.Position = UDim2.new(0, 10, 0, 38)
+Divider.BackgroundColor3 = WHITE
+Divider.BackgroundTransparency = 0.65
+Divider.BorderSizePixel = 0
+Divider.ZIndex = 16
+Divider.Parent = MainPanel
+
+-- Toggle: Frizer Vision ON / OFF
+local VisionToggleBtn = Instance.new("TextButton")
+VisionToggleBtn.Name = "VisionToggleBtn"
+VisionToggleBtn.Size = UDim2.new(1, -20, 0, 34)
+VisionToggleBtn.Position = UDim2.new(0, 10, 0, 48)
+VisionToggleBtn.BackgroundColor3 = BLACK
+VisionToggleBtn.BorderSizePixel = 0
+VisionToggleBtn.Font = Enum.Font.Arcade
+VisionToggleBtn.TextSize = 13
+VisionToggleBtn.TextColor3 = WHITE
+VisionToggleBtn.Text = "Frizer Vision: OFF"
+VisionToggleBtn.ZIndex = 16
+VisionToggleBtn.Parent = MainPanel
+addCorner(VisionToggleBtn, 7)
+addStroke(VisionToggleBtn, 1.5, 0)
+
+-- Raio do Círculo (Label + Slider isolado da câmera)
+local RadiusLabel = Instance.new("TextLabel")
+RadiusLabel.Name = "RadiusLabel"
+RadiusLabel.Size = UDim2.new(1, -24, 0, 20)
+RadiusLabel.Position = UDim2.new(0, 12, 0, 90)
+RadiusLabel.BackgroundTransparency = 1
+RadiusLabel.Font = Enum.Font.Arcade
+RadiusLabel.TextSize = 12
+RadiusLabel.TextXAlignment = Enum.TextXAlignment.Left
+RadiusLabel.TextColor3 = WHITE
+RadiusLabel.Text = "Raio do Circulo: " .. circleSize
+RadiusLabel.ZIndex = 16
+RadiusLabel.Parent = MainPanel
+
+local SliderTrack = Instance.new("TextButton")
+SliderTrack.Name = "SliderTrack"
+SliderTrack.Size = UDim2.new(1, -24, 0, 16)
+SliderTrack.Position = UDim2.new(0, 12, 0, 114)
+SliderTrack.BackgroundColor3 = GRAY_TRACK
+SliderTrack.BorderSizePixel = 0
+SliderTrack.Text = ""
+SliderTrack.AutoButtonColor = false
+SliderTrack.Active = true
+SliderTrack.ZIndex = 16
+SliderTrack.Parent = MainPanel
+addCorner(SliderTrack, 8)
+addStroke(SliderTrack, 1.2, 0)
+
+local initialRatio = (circleSize - CONFIG.MinCircleSize) / (CONFIG.MaxCircleSize - CONFIG.MinCircleSize)
+local SliderFill = Instance.new("Frame")
+SliderFill.Name = "SliderFill"
+SliderFill.Size = UDim2.new(initialRatio, 0, 1, 0)
+SliderFill.BackgroundColor3 = WHITE
+SliderFill.BorderSizePixel = 0
+SliderFill.ZIndex = 17
+SliderFill.Parent = SliderTrack
+addCorner(SliderFill, 8)
+
+-- Toggle: Aliados (Team Check) ON / OFF
+local TeamCheckBtn = Instance.new("TextButton")
+TeamCheckBtn.Name = "TeamCheckBtn"
+TeamCheckBtn.Size = UDim2.new(1, -20, 0, 34)
+TeamCheckBtn.Position = UDim2.new(0, 10, 0, 140)
+TeamCheckBtn.BackgroundColor3 = BLACK
+TeamCheckBtn.BorderSizePixel = 0
+TeamCheckBtn.Font = Enum.Font.Arcade
+TeamCheckBtn.TextSize = 13
+TeamCheckBtn.TextColor3 = WHITE
+TeamCheckBtn.Text = "Aliados (Team): ON"
+TeamCheckBtn.ZIndex = 16
+TeamCheckBtn.Parent = MainPanel
+addCorner(TeamCheckBtn, 7)
+addStroke(TeamCheckBtn, 1.5, 0)
+
+-- Toggle: ESP Branco Transparente ON / OFF
+local EspToggleBtn = Instance.new("TextButton")
+EspToggleBtn.Name = "EspToggleBtn"
+EspToggleBtn.Size = UDim2.new(1, -20, 0, 34)
+EspToggleBtn.Position = UDim2.new(0, 10, 0, 182)
+EspToggleBtn.BackgroundColor3 = BLACK
+EspToggleBtn.BorderSizePixel = 0
+EspToggleBtn.Font = Enum.Font.Arcade
+EspToggleBtn.TextSize = 13
+EspToggleBtn.TextColor3 = WHITE
+EspToggleBtn.Text = "ESP: OFF"
+EspToggleBtn.ZIndex = 16
+EspToggleBtn.Parent = MainPanel
+addCorner(EspToggleBtn, 7)
+addStroke(EspToggleBtn, 1.5, 0)
+
+-- Toggle / Botão: Fechar Script Completamente
+local ShutdownToggleBtn = Instance.new("TextButton")
+ShutdownToggleBtn.Name = "ShutdownToggleBtn"
+ShutdownToggleBtn.Size = UDim2.new(1, -20, 0, 34)
+ShutdownToggleBtn.Position = UDim2.new(0, 10, 0, 224)
+ShutdownToggleBtn.BackgroundColor3 = BLACK
+ShutdownToggleBtn.BorderSizePixel = 0
+ShutdownToggleBtn.Font = Enum.Font.Arcade
+ShutdownToggleBtn.TextSize = 12
+ShutdownToggleBtn.TextColor3 = WHITE
+ShutdownToggleBtn.Text = "Fechar Script: OFF"
+ShutdownToggleBtn.ZIndex = 16
+ShutdownToggleBtn.Parent = MainPanel
+addCorner(ShutdownToggleBtn, 7)
+addStroke(ShutdownToggleBtn, 1.5, 0)
+
+-- ==========================================
+-- FUNÇÕES DE TIME, ESP, ALVO E PREVISÃO
+-- ==========================================
+local function isSameTeamAsLocal(plr)
+	if not plr then
+		return false
+	end
+	if plr.Team ~= nil and LocalPlayer.Team ~= nil then
+		return plr.Team == LocalPlayer.Team
+	end
+	if plr.TeamColor ~= nil and LocalPlayer.TeamColor ~= nil then
+		return plr.TeamColor == LocalPlayer.TeamColor
+	end
+	return false
+end
+
+local function isTeammate(plr)
+	if not teamCheckEnabled or not plr then
+		return false
+	end
+	return isSameTeamAsLocal(plr)
+end
+
+local function removeEspForPlayer(plr)
+	local hl = espHighlights[plr]
+	if hl then
+		pcall(function()
+			hl:Destroy()
+		end)
+		espHighlights[plr] = nil
+	end
+end
+
+local function clearAllEsp()
+	for plr, _ in pairs(espHighlights) do
+		removeEspForPlayer(plr)
+	end
+end
+
+local function updateEspVisuals()
+	if isDestroyed or not espEnabled then
+		clearAllEsp()
+		return
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local shouldShow = not isSameTeamAsLocal(plr)
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local validChar = shouldShow and char and hum and hum.Health > 0
+
+			if validChar then
+				local hl = espHighlights[plr]
+				if not hl or not hl.Parent then
+					hl = Instance.new("Highlight")
+					hl.Name = "FrizerVision_ESP"
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.Parent = ScreenGui
+					espHighlights[plr] = hl
+				end
+				hl.Adornee = char
+				hl.FillColor = WHITE
+				hl.OutlineColor = WHITE
+				hl.FillTransparency = CONFIG.EspFillTransparency
+				hl.OutlineTransparency = CONFIG.EspOutlineTransparency
+			else
+				removeEspForPlayer(plr)
+			end
+		end
+	end
+end
+
+local function getTargetPart(player)
+	if not player or not player.Character then
+		return nil
+	end
+	if isTeammate(player) then
+		return nil
+	end
+	local char = player.Character
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return nil
+	end
+	return char:FindFirstChild(CONFIG.TargetPartName) or char:FindFirstChild("Head")
+end
+
+local function getPredictedPosition(part)
+	local velocity = part.AssemblyLinearVelocity * math.clamp(CONFIG.VelocityFactor, 0, 1)
+	return part.Position + (velocity * math.max(CONFIG.LeadTime, 0))
+end
+
+local function getCircleCenter(cam)
+	if CONFIG.TrackCursor then
+		local mouseLoc = UserInputService:GetMouseLocation()
+		return Vector2.new(mouseLoc.X, mouseLoc.Y)
+	end
+	local vp = cam.ViewportSize
+	return Vector2.new(
+		vp.X * CONFIG.FixedScreenScale.X.Scale + CONFIG.FixedScreenScale.X.Offset,
+		vp.Y * CONFIG.FixedScreenScale.Y.Scale + CONFIG.FixedScreenScale.Y.Offset
+	)
+end
+
+local function findClosestEnemyToCircle(cam, center2D, radiusPx)
+	local bestPlayer = nil
+	local bestDist = radiusPx
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and not isTeammate(plr) then
+			local part = getTargetPart(plr)
+			if part then
+				local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+				if onScreen and screenPos.Z > 0 then
+					local dist = (Vector2.new(screenPos.X, screenPos.Y) - center2D).Magnitude
+					if dist <= bestDist then
+						bestDist = dist
+						bestPlayer = plr
+					end
+				end
+			end
+		end
+	end
+
+	return bestPlayer
+end
+
+local function refreshUiStates()
+	if isDestroyed then
+		return
+	end
+
+	VisionToggleBtn.Text = visionEnabled and "Frizer Vision: ON" or "Frizer Vision: OFF"
+	VisionToggleBtn.TextTransparency = visionEnabled and 0 or 0.35
+	FocusCircleStroke.Thickness = (visionEnabled and lockedPlayer) and (CONFIG.CircleStroke + 1) or CONFIG.CircleStroke
+
+	TeamCheckBtn.Text = teamCheckEnabled and "Aliados (Team): ON" or "Aliados (Team): OFF"
+	TeamCheckBtn.TextTransparency = teamCheckEnabled and 0 or 0.35
+
+	EspToggleBtn.Text = espEnabled and "ESP: ON" or "ESP: OFF"
+	EspToggleBtn.TextTransparency = espEnabled and 0 or 0.35
+
+	RadiusLabel.Text = "Raio do Circulo: " .. circleSize
+	local ratio = (circleSize - CONFIG.MinCircleSize) / (CONFIG.MaxCircleSize - CONFIG.MinCircleSize)
+	SliderFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
+end
+
+local function destroyFrizerVision()
+	if isDestroyed then
+		return
+	end
+	isDestroyed = true
+	visionEnabled = false
+	espEnabled = false
+	lockedPlayer = nil
+	FocusCircle.Visible = false
+	clearAllEsp()
+
+	for _, conn in ipairs(connections) do
+		if typeof(conn) == "RBXScriptConnection" then
+			if conn.Connected then
+				conn:Disconnect()
+			end
+		elseif type(conn) == "table" and conn.Disconnect then
+			pcall(conn.Disconnect)
+		end
+	end
+	table.clear(connections)
+
+	if ScreenGui then
+		ScreenGui:Destroy()
+	end
+	if ExtBtnGui then
+		ExtBtnGui:Destroy()
+	end
+end
+
+-- ==========================================
+-- INTERAÇÕES: BOTÃO EXTERNO, ARRASTE E SLIDER
+-- ==========================================
+local draggingPanel = false
+local panelDragStart = nil
+local panelStartPos = nil
+
+trackConnection(DragHeader.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingPanel = true
+		panelDragStart = input.Position
+		panelStartPos = MainPanel.Position
+	end
+end))
+
+local draggingExtBtn = false
+local extMoved = false
+local extDragStart = nil
+local extStartPos = nil
+local lastExtTap = 0
+
+trackConnection(ExternalToggle.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		extDragStart = input.Position
+		extStartPos = ExternalToggle.Position
+		extMoved = false
+		if not extButtonFrozen then
+			draggingExtBtn = true
+		end
+	end
+end))
+
+local draggingSlider = false
+
+local function updateSliderFromX(posX)
+	local absPos = SliderTrack.AbsolutePosition.X
+	local absSize = SliderTrack.AbsoluteSize.X
+	if absSize <= 0 then
+		return
+	end
+	local alpha = math.clamp((posX - absPos) / absSize, 0, 1)
+	local newSize = CONFIG.MinCircleSize + (alpha * (CONFIG.MaxCircleSize - CONFIG.MinCircleSize))
+	setCircleDiameter(newSize)
+	refreshUiStates()
+end
+
+trackConnection(SliderTrack.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingSlider = true
+		updateSliderFromX(input.Position.X)
+	end
+end))
+
+trackConnection(UserInputService.InputChanged:Connect(function(input, gameProcessed)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if draggingSlider then
+			updateSliderFromX(input.Position.X)
+			return
+		end
+
+		if draggingPanel and panelDragStart and panelStartPos then
+			local delta = input.Position - panelDragStart
+			MainPanel.Position = UDim2.new(
+				panelStartPos.X.Scale,
+				panelStartPos.X.Offset + delta.X,
+				panelStartPos.Y.Scale,
+				panelStartPos.Y.Offset + delta.Y
+			)
+		end
+
+		if draggingExtBtn and extDragStart and extStartPos then
+			local delta = input.Position - extDragStart
+			if delta.Magnitude > 6 then
+				extMoved = true
+			end
+			ExternalToggle.Position = UDim2.new(
+				extStartPos.X.Scale,
+				extStartPos.X.Offset + delta.X,
+				extStartPos.Y.Scale,
+				extStartPos.Y.Offset + delta.Y
+			)
+		end
+	end
+end))
+
+trackConnection(UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if not draggingSlider and (draggingExtBtn or extButtonFrozen) and extDragStart and not extMoved then
+			if (input.Position - extDragStart).Magnitude <= 8 then
+				local now = os.clock()
+				if (now - lastExtTap) <= 0.35 then
+					extButtonFrozen = not extButtonFrozen
+					lastExtTap = 0
+				else
+					lastExtTap = now
+					panelOpen = not panelOpen
+					MainPanel.Visible = panelOpen
+				end
+			end
+		end
+
+		draggingPanel = false
+		draggingExtBtn = false
+		draggingSlider = false
+	end
+end))
+
+trackConnection(VisionToggleBtn.MouseButton1Click:Connect(function()
+	visionEnabled = not visionEnabled
+	if not visionEnabled then
+		lockedPlayer = nil
+		FocusCircle.Visible = false
+	end
+	refreshUiStates()
+end))
+
+trackConnection(TeamCheckBtn.MouseButton1Click:Connect(function()
+	teamCheckEnabled = not teamCheckEnabled
+	if lockedPlayer and isTeammate(lockedPlayer) then
+		lockedPlayer = nil
+	end
+	refreshUiStates()
+	updateEspVisuals()
+end))
+
+trackConnection(EspToggleBtn.MouseButton1Click:Connect(function()
+	espEnabled = not espEnabled
+	refreshUiStates()
+	updateEspVisuals()
+end))
+
+trackConnection(ShutdownToggleBtn.MouseButton1Click:Connect(function()
+	ShutdownToggleBtn.Text = "Fechar Script: ON"
+	destroyFrizerVision()
+end))
+
+trackConnection(Players.PlayerRemoving:Connect(function(plr)
+	removeEspForPlayer(plr)
+	if lockedPlayer == plr then
+		lockedPlayer = nil
+		refreshUiStates()
+	end
+end))
+
+trackConnection(Players.PlayerAdded:Connect(function(plr)
+	if espEnabled then
+		trackConnection(plr.CharacterAdded:Connect(function()
+			updateEspVisuals()
+		end))
+		updateEspVisuals()
+	end
+end))
+
+-- ==========================================
+-- LOOP PRINCIPAL
+-- ==========================================
+ local espAccum = 0
+
+RunService:BindToRenderStep(
+	"FrizerVisionLoop",
+	Enum.RenderPriority.Camera.Value + 1,
+	function(dt)
+		if isDestroyed then
+			return
+		end
+
+		if espEnabled then
+			espAccum += (dt or 0)
+			if espAccum >= 0.25 then
+				espAccum = 0
+				updateEspVisuals()
+			end
+		end
+
+		Camera = workspace.CurrentCamera
+		if not visionEnabled or not Camera then
+			FocusCircle.Visible = false
+			return
+		end
+
+		local circleRadius = circleSize * 0.5
+		local center2D = getCircleCenter(Camera)
+
+		if lockedPlayer then
+			local part = getTargetPart(lockedPlayer)
+			if not part or isTeammate(lockedPlayer) then
+				lockedPlayer = nil
+				refreshUiStates()
+			else
+				local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+				local dist = onScreen and (Vector2.new(screenPos.X, screenPos.Y) - center2D).Magnitude or math.huge
+				if not onScreen or screenPos.Z <= 0 or dist > (circleRadius + CONFIG.KeepLockMargin) then
+					lockedPlayer = nil
+					refreshUiStates()
+				end
+			end
+		end
+
+		if not lockedPlayer then
+			local candidate = findClosestEnemyToCircle(Camera, center2D, circleRadius)
+			if candidate then
+				lockedPlayer = candidate
+				refreshUiStates()
+			end
+		end
+
+		if lockedPlayer then
+			local targetPart = getTargetPart(lockedPlayer)
+			if targetPart then
+				local predictedPos = getPredictedPosition(targetPart)
+				local predScreen, predOnScreen = Camera:WorldToViewportPoint(predictedPos)
+
+				FocusCircle.Visible = predOnScreen and predScreen.Z > 0
+				FocusCircleStroke.Thickness = CONFIG.CircleStroke + 1
+				if FocusCircle.Visible then
+					FocusCircle.Position = UDim2.fromOffset(predScreen.X, predScreen.Y)
+				end
+
+				if CONFIG.FollowCamera and not draggingSlider then
+					local camPos = Camera.CFrame.Position
+					local desiredCFrame = CFrame.lookAt(camPos, predictedPos)
+					Camera.CFrame = Camera.CFrame:Lerp(desiredCFrame, math.clamp(CONFIG.CameraLerpSpeed, 0.01, 1))
+				end
+			end
+		else
+			FocusCircle.Visible = true
+			FocusCircleStroke.Thickness = CONFIG.CircleStroke
+			FocusCircle.Position = UDim2.fromOffset(center2D.X, center2D.Y)
+		end
+	end
+)
+
+trackConnection({
+	Disconnect = function()
+		pcall(function()
+			RunService:UnbindFromRenderStep("FrizerVisionLoop")
+		end)
+	end,
+})
+
+refreshUiStates()
