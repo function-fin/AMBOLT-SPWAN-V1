@@ -1,4 +1,4 @@
--- FRIZER vision (Preto e Branco / Arcade / ESP por Humanoid + Previsão em Movimento)
+-- FRIZER vision (Preto e Branco / Arcade / Modo Bruto por Toggle)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -8,18 +8,22 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 local CONFIG = {
-	ScriptName = "AIMBOT",
+	ScriptName = "FRIZER vision",
 	ExternalButtonId = "rbxassetid://121455215488787",
 	ExternalButtonSize = 72,
-	LeadTime = 0.022,           -- Avanço curto quando em movimento
-	VelocityFactor = 0.45,      -- Suavização leve da velocidade
-	MaxPredictionStuds = 0.33,  -- Limite máximo (~1/3 de stud) apenas em movimento
-	MoveSpeedThreshold = 1.2,   -- Velocidade mínima (studs/s) para considerar que está andando/correndo
-	CameraSmoothness = 11,      -- Velocidade da câmera (independente de FPS)
-	CharacterSmoothness = 12,   -- Velocidade do personagem acompanhando o rumo (independente de FPS)
-	FollowCamera = true,        -- Câmera acompanha o alvo previsto
-	AlignCharacter = true,      -- Personagem gira no eixo horizontal acompanhando a mira/câmera
-	CenterFocusOnTarget = true, -- Mantém o foco alinhado ao centro da visão ao travar
+	LeadTime = 0.022,              -- Avanço curto quando em movimento
+	VelocityFactor = 0.45,         -- Suavização leve da velocidade
+	MaxPredictionStuds = 0.33,     -- Limite máximo (~1/3 de stud) apenas em movimento
+	BruteLeadTime = 0.038,         -- Avanço levemente maior no modo Bruta em movimento
+	BruteMaxPredictionStuds = 0.55,-- Teto curto no modo Bruta para alvos velozes
+	MoveSpeedThreshold = 1.2,      -- Velocidade mínima (studs/s) para considerar que está andando/correndo
+	CameraSmoothness = 11,         -- Velocidade normal da câmera (independente de FPS)
+	CharacterSmoothness = 12,      -- Velocidade normal do personagem (independente de FPS)
+	BruteCameraSmoothness = 36,    -- Velocidade alta no modo Bruta ao focar no alvo
+	BruteCharacterSmoothness = 34, -- Velocidade alta no eixo horizontal no modo Bruta
+	FollowCamera = true,           -- Câmera acompanha o alvo previsto
+	AlignCharacter = true,         -- Personagem gira no eixo horizontal acompanhando a mira/câmera
+	CenterFocusOnTarget = true,    -- Mantém o foco alinhado ao centro da visão ao travar
 	TrackCursor = false,
 	FixedScreenScale = UDim2.fromScale(0.5, 0.5),
 	TargetPartName = "HumanoidRootPart",
@@ -28,6 +32,7 @@ local CONFIG = {
 	MaxCircleSize = 240,
 	CircleStroke = 2,
 	KeepLockMargin = 28,
+	BruteKeepLockMargin = 48,
 	EspFillTransparency = 0.78,
 	EspOutlineTransparency = 0.35,
 	MaxEspHighlights = 31,
@@ -102,6 +107,7 @@ end
 
 -- Estado
 local visionEnabled = false
+local bruteModeEnabled = false
 local teamCheckEnabled = true
 local espEnabled = false
 local panelOpen = true
@@ -172,8 +178,8 @@ ExternalToggle.Parent = ExtBtnGui
 -- ==========================================
 local MainPanel = Instance.new("Frame")
 MainPanel.Name = "MainPanel"
-MainPanel.Size = UDim2.fromOffset(244, 290)
-MainPanel.Position = UDim2.new(1, -264, 0.5, -145)
+MainPanel.Size = UDim2.fromOffset(244, 332)
+MainPanel.Position = UDim2.new(1, -264, 0.5, -166)
 MainPanel.BackgroundColor3 = BLACK
 MainPanel.BorderSizePixel = 0
 MainPanel.Active = true
@@ -226,10 +232,25 @@ VisionToggleBtn.Parent = MainPanel
 addCorner(VisionToggleBtn, 7)
 addStroke(VisionToggleBtn, 1.5, 0)
 
+local BruteToggleBtn = Instance.new("TextButton")
+BruteToggleBtn.Name = "BruteToggleBtn"
+BruteToggleBtn.Size = UDim2.new(1, -20, 0, 34)
+BruteToggleBtn.Position = UDim2.new(0, 10, 0, 88)
+BruteToggleBtn.BackgroundColor3 = BLACK
+BruteToggleBtn.BorderSizePixel = 0
+BruteToggleBtn.Font = Enum.Font.Arcade
+BruteToggleBtn.TextSize = 13
+BruteToggleBtn.TextColor3 = WHITE
+BruteToggleBtn.Text = "Bruta: OFF"
+BruteToggleBtn.ZIndex = 16
+BruteToggleBtn.Parent = MainPanel
+addCorner(BruteToggleBtn, 7)
+addStroke(BruteToggleBtn, 1.5, 0)
+
 local RadiusLabel = Instance.new("TextLabel")
 RadiusLabel.Name = "RadiusLabel"
 RadiusLabel.Size = UDim2.new(1, -24, 0, 20)
-RadiusLabel.Position = UDim2.new(0, 12, 0, 90)
+RadiusLabel.Position = UDim2.new(0, 12, 0, 130)
 RadiusLabel.BackgroundTransparency = 1
 RadiusLabel.Font = Enum.Font.Arcade
 RadiusLabel.TextSize = 12
@@ -242,7 +263,7 @@ RadiusLabel.Parent = MainPanel
 local SliderTrack = Instance.new("TextButton")
 SliderTrack.Name = "SliderTrack"
 SliderTrack.Size = UDim2.new(1, -24, 0, 16)
-SliderTrack.Position = UDim2.new(0, 12, 0, 114)
+SliderTrack.Position = UDim2.new(0, 12, 0, 154)
 SliderTrack.BackgroundColor3 = GRAY_TRACK
 SliderTrack.BorderSizePixel = 0
 SliderTrack.Text = ""
@@ -266,7 +287,7 @@ addCorner(SliderFill, 8)
 local TeamCheckBtn = Instance.new("TextButton")
 TeamCheckBtn.Name = "TeamCheckBtn"
 TeamCheckBtn.Size = UDim2.new(1, -20, 0, 34)
-TeamCheckBtn.Position = UDim2.new(0, 10, 0, 140)
+TeamCheckBtn.Position = UDim2.new(0, 10, 0, 180)
 TeamCheckBtn.BackgroundColor3 = BLACK
 TeamCheckBtn.BorderSizePixel = 0
 TeamCheckBtn.Font = Enum.Font.Arcade
@@ -281,7 +302,7 @@ addStroke(TeamCheckBtn, 1.5, 0)
 local EspToggleBtn = Instance.new("TextButton")
 EspToggleBtn.Name = "EspToggleBtn"
 EspToggleBtn.Size = UDim2.new(1, -20, 0, 34)
-EspToggleBtn.Position = UDim2.new(0, 10, 0, 182)
+EspToggleBtn.Position = UDim2.new(0, 10, 0, 222)
 EspToggleBtn.BackgroundColor3 = BLACK
 EspToggleBtn.BorderSizePixel = 0
 EspToggleBtn.Font = Enum.Font.Arcade
@@ -296,7 +317,7 @@ addStroke(EspToggleBtn, 1.5, 0)
 local ShutdownToggleBtn = Instance.new("TextButton")
 ShutdownToggleBtn.Name = "ShutdownToggleBtn"
 ShutdownToggleBtn.Size = UDim2.new(1, -20, 0, 34)
-ShutdownToggleBtn.Position = UDim2.new(0, 10, 0, 224)
+ShutdownToggleBtn.Position = UDim2.new(0, 10, 0, 264)
 ShutdownToggleBtn.BackgroundColor3 = BLACK
 ShutdownToggleBtn.BorderSizePixel = 0
 ShutdownToggleBtn.Font = Enum.Font.Arcade
@@ -443,12 +464,15 @@ local function getPredictedPosition(part, humanoid)
 	end
 
 	local flatVel = Vector3.new(part.AssemblyLinearVelocity.X, 0, part.AssemblyLinearVelocity.Z)
-	local velocity = flatVel * math.clamp(CONFIG.VelocityFactor, 0, 1)
-	local leadOffset = velocity * math.max(CONFIG.LeadTime, 0)
-	local maxStuds = math.max(CONFIG.MaxPredictionStuds or 0, 0)
+	local leadTime = bruteModeEnabled and CONFIG.BruteLeadTime or CONFIG.LeadTime
+	local maxStuds = bruteModeEnabled and CONFIG.BruteMaxPredictionStuds or CONFIG.MaxPredictionStuds
 
-	if maxStuds > 0 and leadOffset.Magnitude > maxStuds then
-		leadOffset = leadOffset.Unit * maxStuds
+	local velocity = flatVel * math.clamp(CONFIG.VelocityFactor, 0, 1)
+	local leadOffset = velocity * math.max(leadTime, 0)
+	local clampedMax = math.max(maxStuds or 0, 0)
+
+	if clampedMax > 0 and leadOffset.Magnitude > clampedMax then
+		leadOffset = leadOffset.Unit * clampedMax
 	end
 
 	return part.Position + leadOffset
@@ -515,7 +539,8 @@ local function alignLocalCharacterToPoint(targetPos, dt)
 	end
 
 	local desiredYawCFrame = CFrame.lookAt(root.Position, root.Position + flatDelta.Unit)
-	local alpha = getFrameIndependentAlpha(CONFIG.CharacterSmoothness, dt)
+	local charRate = bruteModeEnabled and CONFIG.BruteCharacterSmoothness or CONFIG.CharacterSmoothness
+	local alpha = getFrameIndependentAlpha(charRate, dt)
 	root.CFrame = root.CFrame:Lerp(desiredYawCFrame, alpha)
 end
 
@@ -526,6 +551,10 @@ local function refreshUiStates()
 
 	VisionToggleBtn.Text = visionEnabled and "Frizer Vision: ON" or "Frizer Vision: OFF"
 	VisionToggleBtn.TextTransparency = visionEnabled and 0 or 0.35
+
+	BruteToggleBtn.Text = bruteModeEnabled and "Bruta: ON" or "Bruta: OFF"
+	BruteToggleBtn.TextTransparency = bruteModeEnabled and 0 or 0.35
+
 	FocusCircleStroke.Thickness = (visionEnabled and lockedPlayer) and (CONFIG.CircleStroke + 1) or CONFIG.CircleStroke
 
 	TeamCheckBtn.Text = teamCheckEnabled and "Aliados (Team): ON" or "Aliados (Team): OFF"
@@ -545,6 +574,7 @@ local function destroyFrizerVision()
 	end
 	isDestroyed = true
 	visionEnabled = false
+	bruteModeEnabled = false
 	espEnabled = false
 	lockedPlayer = nil
 	FocusCircle.Visible = false
@@ -688,6 +718,11 @@ trackConnection(VisionToggleBtn.MouseButton1Click:Connect(function()
 	refreshUiStates()
 end))
 
+trackConnection(BruteToggleBtn.MouseButton1Click:Connect(function()
+	bruteModeEnabled = not bruteModeEnabled
+	refreshUiStates()
+end))
+
 trackConnection(TeamCheckBtn.MouseButton1Click:Connect(function()
 	teamCheckEnabled = not teamCheckEnabled
 	if lockedPlayer and isTeammate(lockedPlayer) then
@@ -754,6 +789,7 @@ RunService:BindToRenderStep(
 
 		local circleRadius = circleSize * 0.5
 		local center2D = getCircleCenter(Camera)
+		local activeKeepMargin = bruteModeEnabled and CONFIG.BruteKeepLockMargin or CONFIG.KeepLockMargin
 
 		if lockedPlayer then
 			local part = getTargetPart(lockedPlayer)
@@ -763,7 +799,7 @@ RunService:BindToRenderStep(
 			else
 				local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
 				local dist = onScreen and (Vector2.new(screenPos.X, screenPos.Y) - center2D).Magnitude or math.huge
-				if not onScreen or screenPos.Z <= 0 or dist > (circleRadius + CONFIG.KeepLockMargin) then
+				if not onScreen or screenPos.Z <= 0 or dist > (circleRadius + activeKeepMargin) then
 					lockedPlayer = nil
 					refreshUiStates()
 				end
@@ -786,7 +822,8 @@ RunService:BindToRenderStep(
 				if CONFIG.FollowCamera and not draggingSlider then
 					local camPos = Camera.CFrame.Position
 					local desiredCFrame = CFrame.lookAt(camPos, predictedPos)
-					local camAlpha = getFrameIndependentAlpha(CONFIG.CameraSmoothness, dt)
+					local camRate = bruteModeEnabled and CONFIG.BruteCameraSmoothness or CONFIG.CameraSmoothness
+					local camAlpha = getFrameIndependentAlpha(camRate, dt)
 					Camera.CFrame = Camera.CFrame:Lerp(desiredCFrame, camAlpha)
 				end
 
@@ -796,7 +833,7 @@ RunService:BindToRenderStep(
 
 				local predScreen, predOnScreen = Camera:WorldToViewportPoint(predictedPos)
 				FocusCircle.Visible = predOnScreen and predScreen.Z > 0
-				FocusCircleStroke.Thickness = CONFIG.CircleStroke + 1
+				FocusCircleStroke.Thickness = CONFIG.CircleStroke + (bruteModeEnabled and 2 or 1)
 				if FocusCircle.Visible then
 					if CONFIG.CenterFocusOnTarget and CONFIG.FollowCamera then
 						local vp = Camera.ViewportSize
