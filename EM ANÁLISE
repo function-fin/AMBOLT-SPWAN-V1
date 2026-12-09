@@ -8,7 +8,7 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 local CONFIG = {
-	ScriptName = "FRIZER vision",
+	ScriptName = "AIMBOT",
 	ExternalButtonId = "rbxassetid://121455215488787",
 	ExternalButtonSize = 72,
 	LeadTime = 0.022,           -- Avanço curto quando em movimento
