@@ -1,4 +1,4 @@
--- FRIZER vision (Preto e Branco / Arcade / ESP Compatível)
+-- FRIZER vision (Preto e Branco / Arcade / ESP por Humanoid + Previsão em Movimento)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -11,9 +11,10 @@ local CONFIG = {
 	ScriptName = "FRIZER vision",
 	ExternalButtonId = "rbxassetid://121455215488787",
 	ExternalButtonSize = 72,
-	LeadTime = 0.022,           -- Avanço curto para micro-previsão
+	LeadTime = 0.022,           -- Avanço curto quando em movimento
 	VelocityFactor = 0.45,      -- Suavização leve da velocidade
-	MaxPredictionStuds = 0.33,  -- Limite máximo (~1/3 de stud)
+	MaxPredictionStuds = 0.33,  -- Limite máximo (~1/3 de stud) apenas em movimento
+	MoveSpeedThreshold = 1.2,   -- Velocidade mínima (studs/s) para considerar que está andando/correndo
 	CameraSmoothness = 11,      -- Velocidade da câmera (independente de FPS)
 	CharacterSmoothness = 12,   -- Velocidade do personagem acompanhando o rumo (independente de FPS)
 	FollowCamera = true,        -- Câmera acompanha o alvo previsto
@@ -29,7 +30,7 @@ local CONFIG = {
 	KeepLockMargin = 28,
 	EspFillTransparency = 0.78,
 	EspOutlineTransparency = 0.35,
-	MaxEspHighlights = 28,      -- Margem segura abaixo do limite de Highlights do Roblox
+	MaxEspHighlights = 31,
 }
 
 local function getUiParent()
@@ -330,6 +331,17 @@ local function isTeammate(plr)
 	return isSameTeamAsLocal(plr)
 end
 
+local function getCharacterHumanoid(char)
+	if not char then
+		return nil
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		return hum
+	end
+	return nil
+end
+
 local function removeEspForPlayer(plr)
 	local hl = espHighlights[plr]
 	if hl then
@@ -353,70 +365,42 @@ local function clearAllEsp()
 	end
 end
 
-local function getEspOriginPosition()
-	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if root then
-		return root.Position
-	end
-	local cam = workspace.CurrentCamera
-	return cam and cam.CFrame.Position or Vector3.zero
-end
-
 local function updateEspVisuals()
 	if isDestroyed or not espEnabled then
 		clearAllEsp()
 		return
 	end
 
-	local originPos = getEspOriginPosition()
-	local candidates = {}
+	local count = 0
+	local activePlayers = {}
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer then
 			local shouldShow = not isSameTeamAsLocal(plr)
 			local char = plr.Character
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
-			local validChar = shouldShow and char and hum and hum.Health > 0 and root
+			local hum = getCharacterHumanoid(char)
+			local validChar = shouldShow and char and hum and count < CONFIG.MaxEspHighlights
 
 			if validChar then
-				table.insert(candidates, {
-					player = plr,
-					character = char,
-					dist = (root.Position - originPos).Magnitude,
-				})
+				count += 1
+				activePlayers[plr] = true
+
+				local hl = espHighlights[plr]
+				if not hl or not hl.Parent then
+					hl = Instance.new("Highlight")
+					hl.Name = "FrizerVision_ESP"
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.Parent = EspFolder
+					espHighlights[plr] = hl
+				end
+				hl.Adornee = char
+				hl.FillColor = WHITE
+				hl.OutlineColor = WHITE
+				hl.FillTransparency = CONFIG.EspFillTransparency
+				hl.OutlineTransparency = CONFIG.EspOutlineTransparency
 			else
 				removeEspForPlayer(plr)
 			end
-		end
-	end
-
-	table.sort(candidates, function(a, b)
-		return a.dist < b.dist
-	end)
-
-	local activePlayers = {}
-	for i, item in ipairs(candidates) do
-		if i <= CONFIG.MaxEspHighlights then
-			local plr = item.player
-			activePlayers[plr] = true
-
-			local hl = espHighlights[plr]
-			if not hl or not hl.Parent then
-				hl = Instance.new("Highlight")
-				hl.Name = "FrizerVision_ESP"
-				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-				hl.Parent = EspFolder
-				espHighlights[plr] = hl
-			end
-			hl.Adornee = item.character
-			hl.FillColor = WHITE
-			hl.OutlineColor = WHITE
-			hl.FillTransparency = CONFIG.EspFillTransparency
-			hl.OutlineTransparency = CONFIG.EspOutlineTransparency
-		else
-			removeEspForPlayer(item.player)
 		end
 	end
 
@@ -429,21 +413,37 @@ end
 
 local function getTargetPart(player)
 	if not player or not player.Character then
-		return nil
+		return nil, nil
 	end
 	if isTeammate(player) then
-		return nil
+		return nil, nil
 	end
 	local char = player.Character
-	local humanoid = char:FindFirstChildOfClass("Humanoid")
-	if not humanoid or humanoid.Health <= 0 then
-		return nil
+	local humanoid = getCharacterHumanoid(char)
+	if not humanoid then
+		return nil, nil
 	end
-	return char:FindFirstChild(CONFIG.TargetPartName) or char:FindFirstChild("Head")
+	local part = char:FindFirstChild(CONFIG.TargetPartName) or char:FindFirstChild("Head") or humanoid.RootPart
+	return part, humanoid
 end
 
-local function getPredictedPosition(part)
-	local velocity = part.AssemblyLinearVelocity * math.clamp(CONFIG.VelocityFactor, 0, 1)
+local function isTargetWalkingOrRunning(part, humanoid)
+	if not part then
+		return false
+	end
+	local flatVel = Vector3.new(part.AssemblyLinearVelocity.X, 0, part.AssemblyLinearVelocity.Z)
+	local horizSpeed = flatVel.Magnitude
+	local moveMag = humanoid and humanoid.MoveDirection.Magnitude or 0
+	return horizSpeed >= CONFIG.MoveSpeedThreshold or (moveMag > 0.05 and horizSpeed >= 0.4)
+end
+
+local function getPredictedPosition(part, humanoid)
+	if not isTargetWalkingOrRunning(part, humanoid) then
+		return part.Position
+	end
+
+	local flatVel = Vector3.new(part.AssemblyLinearVelocity.X, 0, part.AssemblyLinearVelocity.Z)
+	local velocity = flatVel * math.clamp(CONFIG.VelocityFactor, 0, 1)
 	local leadOffset = velocity * math.max(CONFIG.LeadTime, 0)
 	local maxStuds = math.max(CONFIG.MaxPredictionStuds or 0, 0)
 
@@ -503,9 +503,9 @@ local function alignLocalCharacterToPoint(targetPos, dt)
 	if not char then
 		return
 	end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local root = char:FindFirstChild("HumanoidRootPart")
-	if not hum or not root or hum.Health <= 0 or hum.Sit then
+	local hum = getCharacterHumanoid(char)
+	local root = char:FindFirstChild("HumanoidRootPart") or (hum and hum.RootPart)
+	if not hum or not root or hum.Sit then
 		return
 	end
 
@@ -779,9 +779,9 @@ RunService:BindToRenderStep(
 		end
 
 		if lockedPlayer then
-			local targetPart = getTargetPart(lockedPlayer)
+			local targetPart, targetHum = getTargetPart(lockedPlayer)
 			if targetPart then
-				local predictedPos = getPredictedPosition(targetPart)
+				local predictedPos = getPredictedPosition(targetPart, targetHum)
 
 				if CONFIG.FollowCamera and not draggingSlider then
 					local camPos = Camera.CFrame.Position
