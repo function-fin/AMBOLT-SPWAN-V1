@@ -1,4 +1,4 @@
--- FRIZER vision (Preto e Branco / Arcade)
+-- FRIZER vision (Preto e Branco / Arcade / ESP Compatível)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -11,10 +11,14 @@ local CONFIG = {
 	ScriptName = "FRIZER vision",
 	ExternalButtonId = "rbxassetid://121455215488787",
 	ExternalButtonSize = 72,
-	LeadTime = 0.05,
-	VelocityFactor = 0.65,
-	CameraLerpSpeed = 0.16,
-	FollowCamera = true,
+	LeadTime = 0.022,           -- Avanço curto para micro-previsão
+	VelocityFactor = 0.45,      -- Suavização leve da velocidade
+	MaxPredictionStuds = 0.33,  -- Limite máximo (~1/3 de stud)
+	CameraSmoothness = 11,      -- Velocidade da câmera (independente de FPS)
+	CharacterSmoothness = 12,   -- Velocidade do personagem acompanhando o rumo (independente de FPS)
+	FollowCamera = true,        -- Câmera acompanha o alvo previsto
+	AlignCharacter = true,      -- Personagem gira no eixo horizontal acompanhando a mira/câmera
+	CenterFocusOnTarget = true, -- Mantém o foco alinhado ao centro da visão ao travar
 	TrackCursor = false,
 	FixedScreenScale = UDim2.fromScale(0.5, 0.5),
 	TargetPartName = "HumanoidRootPart",
@@ -25,6 +29,7 @@ local CONFIG = {
 	KeepLockMargin = 28,
 	EspFillTransparency = 0.78,
 	EspOutlineTransparency = 0.35,
+	MaxEspHighlights = 28,      -- Margem segura abaixo do limite de Highlights do Roblox
 }
 
 local function getUiParent()
@@ -46,7 +51,7 @@ end
 
 local uiParent = getUiParent()
 
-for _, name in ipairs({ "FrizerVision_GUI", "FrizerVision_ExtBtnGUI", "FrizerVision_LockHud" }) do
+for _, name in ipairs({ "FrizerVision_GUI", "FrizerVision_ExtBtnGUI", "FrizerVision_LockHud", "FrizerVision_EspFolder" }) do
 	local old = uiParent:FindFirstChild(name)
 	if old then
 		old:Destroy()
@@ -68,6 +73,10 @@ ExtBtnGui.IgnoreGuiInset = true
 ExtBtnGui.DisplayOrder = 1000
 ExtBtnGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ExtBtnGui.Parent = uiParent
+
+local EspFolder = Instance.new("Folder")
+EspFolder.Name = "FrizerVision_EspFolder"
+EspFolder.Parent = uiParent
 
 local WHITE = Color3.fromRGB(255, 255, 255)
 local BLACK = Color3.fromRGB(0, 0, 0)
@@ -201,7 +210,6 @@ Divider.BorderSizePixel = 0
 Divider.ZIndex = 16
 Divider.Parent = MainPanel
 
--- Toggle: Frizer Vision ON / OFF
 local VisionToggleBtn = Instance.new("TextButton")
 VisionToggleBtn.Name = "VisionToggleBtn"
 VisionToggleBtn.Size = UDim2.new(1, -20, 0, 34)
@@ -217,7 +225,6 @@ VisionToggleBtn.Parent = MainPanel
 addCorner(VisionToggleBtn, 7)
 addStroke(VisionToggleBtn, 1.5, 0)
 
--- Raio do Círculo (Label + Slider isolado da câmera)
 local RadiusLabel = Instance.new("TextLabel")
 RadiusLabel.Name = "RadiusLabel"
 RadiusLabel.Size = UDim2.new(1, -24, 0, 20)
@@ -255,7 +262,6 @@ SliderFill.ZIndex = 17
 SliderFill.Parent = SliderTrack
 addCorner(SliderFill, 8)
 
--- Toggle: Aliados (Team Check) ON / OFF
 local TeamCheckBtn = Instance.new("TextButton")
 TeamCheckBtn.Name = "TeamCheckBtn"
 TeamCheckBtn.Size = UDim2.new(1, -20, 0, 34)
@@ -271,7 +277,6 @@ TeamCheckBtn.Parent = MainPanel
 addCorner(TeamCheckBtn, 7)
 addStroke(TeamCheckBtn, 1.5, 0)
 
--- Toggle: ESP Branco Transparente ON / OFF
 local EspToggleBtn = Instance.new("TextButton")
 EspToggleBtn.Name = "EspToggleBtn"
 EspToggleBtn.Size = UDim2.new(1, -20, 0, 34)
@@ -287,7 +292,6 @@ EspToggleBtn.Parent = MainPanel
 addCorner(EspToggleBtn, 7)
 addStroke(EspToggleBtn, 1.5, 0)
 
--- Toggle / Botão: Fechar Script Completamente
 local ShutdownToggleBtn = Instance.new("TextButton")
 ShutdownToggleBtn.Name = "ShutdownToggleBtn"
 ShutdownToggleBtn.Size = UDim2.new(1, -20, 0, 34)
@@ -304,7 +308,7 @@ addCorner(ShutdownToggleBtn, 7)
 addStroke(ShutdownToggleBtn, 1.5, 0)
 
 -- ==========================================
--- FUNÇÕES DE TIME, ESP, ALVO E PREVISÃO
+-- FUNÇÕES DE TIME, ESP, ALVO, CÂMERA E CORPO
 -- ==========================================
 local function isSameTeamAsLocal(plr)
 	if not plr then
@@ -340,6 +344,23 @@ local function clearAllEsp()
 	for plr, _ in pairs(espHighlights) do
 		removeEspForPlayer(plr)
 	end
+	if EspFolder and EspFolder.Parent then
+		for _, child in ipairs(EspFolder:GetChildren()) do
+			pcall(function()
+				child:Destroy()
+			end)
+		end
+	end
+end
+
+local function getEspOriginPosition()
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then
+		return root.Position
+	end
+	local cam = workspace.CurrentCamera
+	return cam and cam.CFrame.Position or Vector3.zero
 end
 
 local function updateEspVisuals()
@@ -348,30 +369,60 @@ local function updateEspVisuals()
 		return
 	end
 
+	local originPos = getEspOriginPosition()
+	local candidates = {}
+
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer then
 			local shouldShow = not isSameTeamAsLocal(plr)
 			local char = plr.Character
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local validChar = shouldShow and char and hum and hum.Health > 0
+			local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
+			local validChar = shouldShow and char and hum and hum.Health > 0 and root
 
 			if validChar then
-				local hl = espHighlights[plr]
-				if not hl or not hl.Parent then
-					hl = Instance.new("Highlight")
-					hl.Name = "FrizerVision_ESP"
-					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-					hl.Parent = ScreenGui
-					espHighlights[plr] = hl
-				end
-				hl.Adornee = char
-				hl.FillColor = WHITE
-				hl.OutlineColor = WHITE
-				hl.FillTransparency = CONFIG.EspFillTransparency
-				hl.OutlineTransparency = CONFIG.EspOutlineTransparency
+				table.insert(candidates, {
+					player = plr,
+					character = char,
+					dist = (root.Position - originPos).Magnitude,
+				})
 			else
 				removeEspForPlayer(plr)
 			end
+		end
+	end
+
+	table.sort(candidates, function(a, b)
+		return a.dist < b.dist
+	end)
+
+	local activePlayers = {}
+	for i, item in ipairs(candidates) do
+		if i <= CONFIG.MaxEspHighlights then
+			local plr = item.player
+			activePlayers[plr] = true
+
+			local hl = espHighlights[plr]
+			if not hl or not hl.Parent then
+				hl = Instance.new("Highlight")
+				hl.Name = "FrizerVision_ESP"
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.Parent = EspFolder
+				espHighlights[plr] = hl
+			end
+			hl.Adornee = item.character
+			hl.FillColor = WHITE
+			hl.OutlineColor = WHITE
+			hl.FillTransparency = CONFIG.EspFillTransparency
+			hl.OutlineTransparency = CONFIG.EspOutlineTransparency
+		else
+			removeEspForPlayer(item.player)
+		end
+	end
+
+	for plr, _ in pairs(espHighlights) do
+		if not activePlayers[plr] then
+			removeEspForPlayer(plr)
 		end
 	end
 end
@@ -393,7 +444,14 @@ end
 
 local function getPredictedPosition(part)
 	local velocity = part.AssemblyLinearVelocity * math.clamp(CONFIG.VelocityFactor, 0, 1)
-	return part.Position + (velocity * math.max(CONFIG.LeadTime, 0))
+	local leadOffset = velocity * math.max(CONFIG.LeadTime, 0)
+	local maxStuds = math.max(CONFIG.MaxPredictionStuds or 0, 0)
+
+	if maxStuds > 0 and leadOffset.Magnitude > maxStuds then
+		leadOffset = leadOffset.Unit * maxStuds
+	end
+
+	return part.Position + leadOffset
 end
 
 local function getCircleCenter(cam)
@@ -429,6 +487,36 @@ local function findClosestEnemyToCircle(cam, center2D, radiusPx)
 	end
 
 	return bestPlayer
+end
+
+local function getFrameIndependentAlpha(rate, dt)
+	local safeDt = math.clamp(dt or 0, 0, 0.1)
+	local safeRate = math.max(rate or 0, 0)
+	return math.clamp(1 - math.exp(-safeRate * safeDt), 0.01, 1)
+end
+
+local function alignLocalCharacterToPoint(targetPos, dt)
+	if not CONFIG.AlignCharacter then
+		return
+	end
+	local char = LocalPlayer.Character
+	if not char then
+		return
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not hum or not root or hum.Health <= 0 or hum.Sit then
+		return
+	end
+
+	local flatDelta = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
+	if flatDelta.Magnitude < 0.05 then
+		return
+	end
+
+	local desiredYawCFrame = CFrame.lookAt(root.Position, root.Position + flatDelta.Unit)
+	local alpha = getFrameIndependentAlpha(CONFIG.CharacterSmoothness, dt)
+	root.CFrame = root.CFrame:Lerp(desiredYawCFrame, alpha)
 end
 
 local function refreshUiStates()
@@ -473,6 +561,9 @@ local function destroyFrizerVision()
 	end
 	table.clear(connections)
 
+	if EspFolder then
+		EspFolder:Destroy()
+	end
 	if ScreenGui then
 		ScreenGui:Destroy()
 	end
@@ -534,7 +625,7 @@ trackConnection(SliderTrack.InputBegan:Connect(function(input)
 	end
 end))
 
-trackConnection(UserInputService.InputChanged:Connect(function(input, gameProcessed)
+trackConnection(UserInputService.InputChanged:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		if draggingSlider then
 			updateSliderFromX(input.Position.X)
@@ -635,9 +726,9 @@ trackConnection(Players.PlayerAdded:Connect(function(plr)
 end))
 
 -- ==========================================
--- LOOP PRINCIPAL
+-- LOOP PRINCIPAL (CÂMERA + PERSONAGEM + FOCO)
 -- ==========================================
- local espAccum = 0
+local espAccum = 0
 
 RunService:BindToRenderStep(
 	"FrizerVisionLoop",
@@ -691,18 +782,28 @@ RunService:BindToRenderStep(
 			local targetPart = getTargetPart(lockedPlayer)
 			if targetPart then
 				local predictedPos = getPredictedPosition(targetPart)
-				local predScreen, predOnScreen = Camera:WorldToViewportPoint(predictedPos)
-
-				FocusCircle.Visible = predOnScreen and predScreen.Z > 0
-				FocusCircleStroke.Thickness = CONFIG.CircleStroke + 1
-				if FocusCircle.Visible then
-					FocusCircle.Position = UDim2.fromOffset(predScreen.X, predScreen.Y)
-				end
 
 				if CONFIG.FollowCamera and not draggingSlider then
 					local camPos = Camera.CFrame.Position
 					local desiredCFrame = CFrame.lookAt(camPos, predictedPos)
-					Camera.CFrame = Camera.CFrame:Lerp(desiredCFrame, math.clamp(CONFIG.CameraLerpSpeed, 0.01, 1))
+					local camAlpha = getFrameIndependentAlpha(CONFIG.CameraSmoothness, dt)
+					Camera.CFrame = Camera.CFrame:Lerp(desiredCFrame, camAlpha)
+				end
+
+				if not draggingSlider then
+					alignLocalCharacterToPoint(predictedPos, dt)
+				end
+
+				local predScreen, predOnScreen = Camera:WorldToViewportPoint(predictedPos)
+				FocusCircle.Visible = predOnScreen and predScreen.Z > 0
+				FocusCircleStroke.Thickness = CONFIG.CircleStroke + 1
+				if FocusCircle.Visible then
+					if CONFIG.CenterFocusOnTarget and CONFIG.FollowCamera then
+						local vp = Camera.ViewportSize
+						FocusCircle.Position = UDim2.fromOffset(vp.X * 0.5, vp.Y * 0.5)
+					else
+						FocusCircle.Position = UDim2.fromOffset(predScreen.X, predScreen.Y)
+					end
 				end
 			end
 		else
