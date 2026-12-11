@@ -1,4 +1,4 @@
--- FRIZER vision (Preto e Branco / Arcade / Modo Bruto por Toggle)
+-- FRIZER vision (Preto e Branco / Arcade / Filtro Criminal x Preso)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -109,6 +109,7 @@ end
 local visionEnabled = false
 local bruteModeEnabled = false
 local teamCheckEnabled = true
+local subAllyPresoEnabled = true
 local espEnabled = false
 local panelOpen = true
 local extButtonFrozen = false
@@ -178,8 +179,8 @@ ExternalToggle.Parent = ExtBtnGui
 -- ==========================================
 local MainPanel = Instance.new("Frame")
 MainPanel.Name = "MainPanel"
-MainPanel.Size = UDim2.fromOffset(244, 332)
-MainPanel.Position = UDim2.new(1, -264, 0.5, -166)
+MainPanel.Size = UDim2.fromOffset(244, 374)
+MainPanel.Position = UDim2.new(1, -264, 0.5, -187)
 MainPanel.BackgroundColor3 = BLACK
 MainPanel.BorderSizePixel = 0
 MainPanel.Active = true
@@ -299,10 +300,25 @@ TeamCheckBtn.Parent = MainPanel
 addCorner(TeamCheckBtn, 7)
 addStroke(TeamCheckBtn, 1.5, 0)
 
+local SubAllyBtn = Instance.new("TextButton")
+SubAllyBtn.Name = "SubAllyBtn"
+SubAllyBtn.Size = UDim2.new(1, -20, 0, 34)
+SubAllyBtn.Position = UDim2.new(0, 10, 0, 220)
+SubAllyBtn.BackgroundColor3 = BLACK
+SubAllyBtn.BorderSizePixel = 0
+SubAllyBtn.Font = Enum.Font.Arcade
+SubAllyBtn.TextSize = 12
+SubAllyBtn.TextColor3 = WHITE
+SubAllyBtn.Text = "Sub-Aliado (Preso): ON"
+SubAllyBtn.ZIndex = 16
+SubAllyBtn.Parent = MainPanel
+addCorner(SubAllyBtn, 7)
+addStroke(SubAllyBtn, 1.5, 0)
+
 local EspToggleBtn = Instance.new("TextButton")
 EspToggleBtn.Name = "EspToggleBtn"
 EspToggleBtn.Size = UDim2.new(1, -20, 0, 34)
-EspToggleBtn.Position = UDim2.new(0, 10, 0, 222)
+EspToggleBtn.Position = UDim2.new(0, 10, 0, 262)
 EspToggleBtn.BackgroundColor3 = BLACK
 EspToggleBtn.BorderSizePixel = 0
 EspToggleBtn.Font = Enum.Font.Arcade
@@ -317,7 +333,7 @@ addStroke(EspToggleBtn, 1.5, 0)
 local ShutdownToggleBtn = Instance.new("TextButton")
 ShutdownToggleBtn.Name = "ShutdownToggleBtn"
 ShutdownToggleBtn.Size = UDim2.new(1, -20, 0, 34)
-ShutdownToggleBtn.Position = UDim2.new(0, 10, 0, 264)
+ShutdownToggleBtn.Position = UDim2.new(0, 10, 0, 304)
 ShutdownToggleBtn.BackgroundColor3 = BLACK
 ShutdownToggleBtn.BorderSizePixel = 0
 ShutdownToggleBtn.Font = Enum.Font.Arcade
@@ -332,9 +348,53 @@ addStroke(ShutdownToggleBtn, 1.5, 0)
 -- ==========================================
 -- FUNÇÕES DE TIME, ESP, ALVO, CÂMERA E CORPO
 -- ==========================================
+local function getPlayerTeamLabel(plr)
+	if not plr then
+		return ""
+	end
+	local parts = {}
+	if plr.Team then
+		table.insert(parts, string.lower(tostring(plr.Team.Name)))
+		if plr.Team.TeamColor then
+			table.insert(parts, string.lower(tostring(plr.Team.TeamColor.Name)))
+		end
+	end
+	if plr.TeamColor then
+		table.insert(parts, string.lower(tostring(plr.TeamColor.Name)))
+	end
+	return table.concat(parts, " ")
+end
+
+local function isCriminalTeam(plr)
+	local label = getPlayerTeamLabel(plr)
+	return string.find(label, "criminal", 1, true) ~= nil or string.find(label, "criminoso", 1, true) ~= nil
+end
+
+local function isPresoTeam(plr)
+	local label = getPlayerTeamLabel(plr)
+	return string.find(label, "preso", 1, true) ~= nil
+		or string.find(label, "prisoner", 1, true) ~= nil
+		or string.find(label, "inmate", 1, true) ~= nil
+		or string.find(label, "convict", 1, true) ~= nil
+end
+
+local function isIgnoredSubAlly(plr)
+	if not subAllyPresoEnabled or not plr then
+		return false
+	end
+	-- Quando você está de Criminal, trata Preso como sub-aliado (não marca nem foca)
+	if isCriminalTeam(LocalPlayer) and isPresoTeam(plr) then
+		return true
+	end
+	return false
+end
+
 local function isSameTeamAsLocal(plr)
 	if not plr then
 		return false
+	end
+	if isIgnoredSubAlly(plr) then
+		return true
 	end
 	if plr.Team ~= nil and LocalPlayer.Team ~= nil then
 		return plr.Team == LocalPlayer.Team
@@ -346,7 +406,13 @@ local function isSameTeamAsLocal(plr)
 end
 
 local function isTeammate(plr)
-	if not teamCheckEnabled or not plr then
+	if not plr then
+		return false
+	end
+	if isIgnoredSubAlly(plr) then
+		return true
+	end
+	if not teamCheckEnabled then
 		return false
 	end
 	return isSameTeamAsLocal(plr)
@@ -386,6 +452,19 @@ local function clearAllEsp()
 	end
 end
 
+local function shouldShowEspForPlayer(plr)
+	if not plr or plr == LocalPlayer then
+		return false
+	end
+	if isIgnoredSubAlly(plr) then
+		return false
+	end
+	if teamCheckEnabled and isSameTeamAsLocal(plr) then
+		return false
+	end
+	return true
+end
+
 local function updateEspVisuals()
 	if isDestroyed or not espEnabled then
 		clearAllEsp()
@@ -397,7 +476,7 @@ local function updateEspVisuals()
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer then
-			local shouldShow = not isSameTeamAsLocal(plr)
+			local shouldShow = shouldShowEspForPlayer(plr)
 			local char = plr.Character
 			local hum = getCharacterHumanoid(char)
 			local validChar = shouldShow and char and hum and count < CONFIG.MaxEspHighlights
@@ -559,6 +638,9 @@ local function refreshUiStates()
 
 	TeamCheckBtn.Text = teamCheckEnabled and "Aliados (Team): ON" or "Aliados (Team): OFF"
 	TeamCheckBtn.TextTransparency = teamCheckEnabled and 0 or 0.35
+
+	SubAllyBtn.Text = subAllyPresoEnabled and "Sub-Aliado (Preso): ON" or "Sub-Aliado (Preso): OFF"
+	SubAllyBtn.TextTransparency = subAllyPresoEnabled and 0 or 0.35
 
 	EspToggleBtn.Text = espEnabled and "ESP: ON" or "ESP: OFF"
 	EspToggleBtn.TextTransparency = espEnabled and 0 or 0.35
@@ -725,6 +807,15 @@ end))
 
 trackConnection(TeamCheckBtn.MouseButton1Click:Connect(function()
 	teamCheckEnabled = not teamCheckEnabled
+	if lockedPlayer and isTeammate(lockedPlayer) then
+		lockedPlayer = nil
+	end
+	refreshUiStates()
+	updateEspVisuals()
+end))
+
+trackConnection(SubAllyBtn.MouseButton1Click:Connect(function()
+	subAllyPresoEnabled = not subAllyPresoEnabled
 	if lockedPlayer and isTeammate(lockedPlayer) then
 		lockedPlayer = nil
 	end
